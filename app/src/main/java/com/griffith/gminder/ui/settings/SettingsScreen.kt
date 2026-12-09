@@ -2,6 +2,7 @@ package com.griffith.gminder.ui.settings
 
 import com.griffith.gminder.location.ReminderRange
 import com.griffith.gminder.ui.components.AmbientLightCard
+import com.griffith.gminder.ui.components.ReminderNotificationCard
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,8 +33,11 @@ fun SettingsScreen(
     darkTheme: Boolean,
     onAdaptChanged: (Boolean) -> Unit,
     reminderRangeMetres: Int,
-    onRangeChanged: (Int) -> Unit
+    onRangeChanged: (Int) -> Unit,
+    onNotificationsChanged: (Boolean) -> Unit,
+    onAndroidSettings: () -> Unit
 ) {
+    ReminderNotificationCard(onNotificationsChanged, onAndroidSettings)
     AmbientLightCard(lux, sensorAvailable, sensorActive, adaptToLight, darkTheme, onAdaptChanged)
     var range by rememberSaveable(reminderRangeMetres) { mutableStateOf(reminderRangeMetres) }
     Card(Modifier.fillMaxWidth()) {
@@ -56,7 +60,7 @@ fun SettingsScreen(
                 Text("100 m", style = MaterialTheme.typography.bodySmall)
                 Text("1 km", style = MaterialTheme.typography.bodySmall)
             }
-            Text("Used by Nearby reminders while the app is open.", style = MaterialTheme.typography.bodySmall)
+            Text("Used automatically when reminder notifications are enabled.", style = MaterialTheme.typography.bodySmall)
         }
     }
 }

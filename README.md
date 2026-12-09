@@ -4,7 +4,7 @@ An Android reminder app built with **Kotlin**, **Jetpack Compose** and **Materia
 
 ## Current status
 
-**Milestone 2 — in development.** The Milestone 1 interface is extended with Home, Settings and optional foreground location capture. Foreground arrival checks now show in-app alerts. Background monitoring and system notifications remain planned.
+**Milestone 3 - in development.** Reminders now store place names, support several weekly repeat days and allow completed tasks to be deleted. Enabling reminder notifications also starts nearby monitoring, which continues while another app is visible or the phone is locked.
 
 The local design preview adds a first-use welcome, a local display-name profile and a navigation drawer. This profile is not authentication: it has no password, identity verification, sync or security lock. Google sign-in remains planned for Milestone 3.
 
@@ -28,7 +28,7 @@ The adaptation control uses a full-width, labelled switch row with a minimum 48 
 - An interactive map picker: pan, zoom, tap to drop or move a pin, then confirm its coordinates for the reminder.
 - Sensor availability checks and foreground lifecycle handling.
 - Saved appearance preferences and small UI-state restoration.
-- A saved global reminder radius from 100 m to 1 km in 100 m steps (default 200 m). This range is used by the foreground Nearby reminders feature.
+- A saved global reminder radius from 100 m to 1 km in 100 m steps (default 200 m). This range is used automatically by nearby monitoring when reminder notifications are enabled.
 
 The app starts with an empty reminder list. Create reminders using place search, a map pin or captured current coordinates; preset sample locations and prefilled demonstration reminders have been removed. Saved reminders are stored locally using Room and SQLite.
 
@@ -46,7 +46,7 @@ Verification on 25 November 2026: all 42 JVM tests passed, alongside three on-de
 
 From **New reminder → Choose a location → Search places or pin on map**, enter a business name or address and tap **Search places**. Adding the town (for example, **Tesco Stillorgan Dublin**) helps distinguish branches. Select a result to centre the map and place a pin, adjust it by tapping if needed, then confirm **Use pinned location**. The reminder uses the confirmed coordinates for arrival checks.
 
-Search uses [Photon](https://github.com/komoot/photon), based on OpenStreetMap data, with up to eight named results and their addresses. No result is automatically selected, including a single match. Results remain visible after choosing one, allowing branch comparison and another selection. The final map confirmation remains explicit. Only submitted search text is sent to photon.komoot.io; typing and phone coordinates are not sent to the search service. Mobile data or Wi-Fi is needed; no search API key or location permission is required.
+Search uses [Photon](https://github.com/komoot/photon), based on OpenStreetMap data, with up to eight named results and their addresses. No result is automatically selected, including a single match. Results remain visible after choosing one, allowing branch comparison and another selection. The final map confirmation remains explicit. Only submitted search text is sent to the search provider. If Photon is unavailable, Android geocoding provides an alternative. Typing and phone coordinates are not sent to the search service. Mobile data or Wi-Fi is needed; no search API key or location permission is required.
 
 HTTPS requests run on a background worker, with connection/read deadlines and a 15-second UI timeout. Cancellation and request identifiers prevent stale responses from replacing newer input. Up to twenty queries are cached for the life of the screen and uncached requests are spaced by at least 1.2 seconds. No-results and connection errors leave manual map selection available. The public Photon demo permits reasonable project usage but has no availability guarantee; a distributed production release should use a suitable hosted or private service. Coverage and ranking are not guaranteed, so users should inspect addresses and pins rather than assume the first result is correct.
 
@@ -56,15 +56,15 @@ Handset verification on 25 November 2026 confirmed eight explicit choices for **
 
 ## Nearby reminders
 
-Open the hamburger menu, select **Nearby reminders** and enable **Check nearby reminders**. Only active reminders with confirmed coordinates are eligible, whether chosen through search, a map pin or current-location capture. A fresh position is compared with each destination using a Haversine distance and the radius saved in Settings.
+Enable **Reminder notifications** in Settings or Nearby reminders. Android asks for location and notification permission as needed. The saved Settings radius is used immediately; there is no separate location-check switch.
 
-An arrival qualifies only when the reading is at most 30 seconds old and the distance plus its reported accuracy is within the chosen radius. Missing or broad accuracy readings do not trigger alerts. This conservative check reduces false arrivals but cannot guarantee positioning accuracy. The page shows live distances, reported accuracy and permission/provider status.
+A location foreground service keeps checking while another app is visible or the screen is locked. Its ongoing notification shows the current status and offers **Stop monitoring**. The app does not request unrestricted background location permission or restart itself at boot. After a phone restart or Android force-stop, reopen G-Minder to resume previously enabled monitoring.
 
-Alerts appear inside G-Minder with **Mark completed** and **Later** actions. Multiple arrivals queue, and each shown reminder alerts once per monitoring session. Retrying GPS, changing screens and rotating do not reset the session; switching checks off and on does. Completing/removing a reminder removes it from monitoring, and changing its destination makes it eligible for a new arrival. A task reactivated after completion can also alert again.
+An arrival requires a reading no older than 30 seconds, with distance plus reported accuracy inside the selected range. Alerts show the task and place name, open Details when tapped and offer **Mark completed**. A database claim prevents duplicate alerts across process restarts. Completing or reactivating a reminder resets that claim for its next cycle.
 
-Location updates are opt-in and stop when MainActivity is no longer visible (including Maps, Details, switching apps or locking the phone). They resume on return if checks remain enabled. ViewModel state preserves the monitoring session across configuration changes; a new process starts with checks off and reloads saved reminders from Room. No background permission, foreground service, wake lock or system-notification permission is used. This is foreground arrival detection, not background geofencing.
+GPS updates use a 15-second minimum interval and stop when no active reminders remain. Listener cleanup occurs when monitoring stops. Weekly reminders reactivate at midnight on the next selected weekday; while monitoring is enabled, this is handled by the service as well as by the open app.
 
-Unit tests cover distance geometry, accuracy/freshness limits, target eligibility, duplicate suppression, range changes, changed destinations and unseen queued alerts. Physical GPS/provider/permission/lifecycle checks must be reported separately from these deterministic tests.
+On 9 December 2026, a physical-phone check confirmed an arrival notification while MainActivity was stopped and completion from the notification, including saving the next repeat date. Database tests separately cover migration, deletion, recurrence and notification claims. Unit tests cover schedule dates, daylight saving, distance and accuracy handling. OEM battery restrictions may still delay or stop monitoring; the app does not promise operation after force-stop.
 
 ## Branding
 
@@ -94,13 +94,13 @@ Turning adaptation off selects the light theme. This changes the app's colour pa
 
 From **New reminder → Choose a location**, tap **Use my current location**. Android asks for foreground location permission only when needed; approximate access is supported. A request stops after the first valid reading, after 20 seconds, when cancelled, when leaving the selection screen, or when the app leaves the foreground. Readings older than 30 seconds are ignored.
 
-Review the coordinates and reported accuracy, tap **Select these coordinates**, then **Preview in Maps** or **Use this location**. Coordinates are saved to Room when the reminder is saved. Opening Maps sends the selected place to the chosen maps app. No background location permission, API key or account is required.
+Enter a place name, then tap **Use this location** to return directly to the reminder title and notes. A missing name shows an inline validation error. Coordinates are saved to Room when the reminder is saved. Opening Maps sends the selected place to the chosen maps app. No background location permission, API key or account is required.
 
 Physical-device checks still needed for this increment: allow precise access, allow approximate access, deny access, disable phone location services, cancel a request, leave the screen during capture, and save/reopen a reminder with captured coordinates. The new local tests cover coordinate ranges, freshness, accuracy handling and locale-independent Maps formatting; they do not simulate a GPS fix or permission dialogs.
 
 ## Map pin selection
 
-Open **Choose a location → Pin a location on map**. Move or zoom the map, tap the desired place and press **Use pinned location**. The choice returns to location selection, where **Use this location** returns it to the reminder form. Back cancels the map choice without replacing the previously selected place. A previous coordinate selection or captured location centres the map; otherwise it starts in Dublin. The initial centre is not automatically selected.
+Open **Choose a location → Pin a location on map**. Move or zoom the map, tap the desired place, enter its name and press **Use this location** to return directly to the reminder form. Back cancels the map choice without replacing the previously selected place. A previous coordinate selection or captured location centres the map; otherwise it starts in Dublin. The initial centre is not automatically selected.
 
 Map selection does not request GPS permission. Map imagery needs internet. The app bundles Leaflet 1.9.4 locally (BSD licence in `app/src/main/assets/map/LEAFLET-LICENSE.txt`) and uses OpenStreetMap's standard tiles with visible attribution, an identifying app User-Agent and normal WebView caching. It does not prefetch or download offline map areas. Tile requests reveal the viewed map area to the tile provider. See [Leaflet](https://leafletjs.com/examples-v1/quick-start/) and the [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
 
@@ -129,6 +129,8 @@ app/src/main/
     data/local/              Room entity, DAO and database
     location/                GPS capture, arrival rules, range and search results
     navigation/              External Maps intent helper
+    notifications/           Background location service, channels and actions
+    reminders/               Weekly schedule rules
     profile/                 Local display-name validation
     sensors/                 Light readings, lifecycle and theme decisions
     ui/
@@ -168,7 +170,7 @@ The debug APK is generated under `app/build/outputs/apk/debug/`.
 
 The local welcome/Home preview has been rendered on the Samsung phone. Empty profile names are blocked, creating the local Carlos profile opens Home, and all six icon shortcuts expose meaningful accessibility descriptions without visible labels. Each shortcut was checked against its suggested reminder title. Drawer routes to Settings, My profile, My reminders and About work; profile saving and introduction preview were checked, and restarting the app restored the profile directly to Home.
 
-The Settings radius is saved to SharedPreferences when the slider gesture finishes and restored on the next app launch. Unit tests check the supported values, rounding and invalid saved values. The radius describes distance from the selected point, not a circle's circumference. It controls foreground arrival checks; it does not enable background or system notifications.
+The Settings radius is saved to SharedPreferences when the slider gesture finishes and restored on the next app launch. Unit tests check the supported values, rounding and invalid saved values. The radius describes distance from the selected point, not a circle's circumference. It controls the distance used by reminder notifications; enabling notifications also starts the location service.
 
 On the Samsung phone, changing the slider to 700 m and restarting the app restored 700 m correctly. It was then returned to the 200 m default.
 
@@ -180,7 +182,7 @@ Run the local tests with `./gradlew :app:testDebugUnitTest` (or `.\gradlew.bat :
 
 ## Planned development
 
-- Background location monitoring, geofencing and reminder notifications
+- Further battery optimisation and broader device testing
 - Optional fingerprint or device-unlock protection
 - Google sign-in and account synchronisation (Milestone 3)
 - Broader accessibility, lifecycle and device testing

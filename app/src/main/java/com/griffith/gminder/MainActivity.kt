@@ -1,8 +1,7 @@
 package com.griffith.gminder
 
-import com.griffith.gminder.location.ArrivalTarget
 import com.griffith.gminder.location.CurrentLocationCapture
-import com.griffith.gminder.location.ForegroundArrivalMonitor
+import com.griffith.gminder.notifications.ReminderMonitoring
 import com.griffith.gminder.location.LocationFix
 import com.griffith.gminder.location.ReminderRange
 import com.griffith.gminder.navigation.openMaps
@@ -18,6 +17,8 @@ import com.griffith.gminder.ui.location.NearbyScreen
 import com.griffith.gminder.ui.profile.ProfileForm
 import com.griffith.gminder.ui.profile.WelcomeFlow
 import com.griffith.gminder.ui.reminders.ReminderDetailsActivity
+import com.griffith.gminder.ui.reminders.RepeatPicker
+import com.griffith.gminder.reminders.WeeklySchedule
 import com.griffith.gminder.ui.reminders.ReminderStore
 import com.griffith.gminder.ui.settings.SettingsScreen
 import com.griffith.gminder.ui.theme.GMinderTheme
@@ -48,7 +49,6 @@ class MainActivity : LightAwareActivity() {
     }
 
     private lateinit var locationCapture: CurrentLocationCapture
-    private lateinit var arrivalMonitor: ForegroundArrivalMonitor
     private var locationPermissionPurpose: String? = null
     private var locationScreenVisible = false
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -58,7 +58,7 @@ class MainActivity : LightAwareActivity() {
             "capture" -> if (locationScreenVisible) {
                 if (locationCapture.hasPermission()) locationCapture.start() else locationCapture.permissionDenied()
             }
-            "arrivals" -> if (arrivalMonitor.hasPermission()) arrivalMonitor.enable() else arrivalMonitor.permissionDenied()
+            "notifications" -> if (ReminderMonitoring.hasLocation(this)) requestReminderMonitoring() else { ReminderMonitoring.status = "Location permission was not granted." }
         }
     }
 
@@ -70,18 +70,44 @@ class MainActivity : LightAwareActivity() {
         }
     }
 
-    private fun setArrivalMonitoring(enabled: Boolean) {
-        if (!enabled) arrivalMonitor.disable()
-        else if (arrivalMonitor.hasPermission()) arrivalMonitor.enable()
-        else {
-            locationPermissionPurpose = "arrivals"
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) requestReminderMonitoring() else ReminderMonitoring.status = "Notification permission was not granted."
+    }
+
+    private fun setReminderNotifications(enabled: Boolean) {
+        if (!enabled) ReminderMonitoring.stop(this) else requestReminderMonitoring()
+    }
+
+    private fun requestReminderMonitoring() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (!ReminderMonitoring.canNotify(this)) {
+            ReminderMonitoring.status = "Allow reminder notifications in Android settings."
+        } else if (!ReminderMonitoring.hasLocation(this)) {
+            locationPermissionPurpose = "notifications"
             locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        }
+        } else ReminderMonitoring.start(this)
+    }
+
+    private fun openNotificationSettings() {
+        startActivity(Intent(if (android.os.Build.VERSION.SDK_INT >= 26) android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS else android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            if (android.os.Build.VERSION.SDK_INT >= 26) putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+            else data = android.net.Uri.parse("package:$packageName")
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ReminderMonitoring.restore(this)
+        if (ReminderMonitoring.enabled && (!ReminderMonitoring.canNotify(this) || !ReminderMonitoring.hasLocation(this))) {
+            ReminderMonitoring.stop(this)
+            ReminderMonitoring.status = "Monitoring stopped. Check notification and location permissions."
+        } else if (ReminderMonitoring.enabled && !ReminderMonitoring.running) ReminderMonitoring.start(this)
     }
 
     override fun onStart() {
         super.onStart()
-        if (::arrivalMonitor.isInitialized) arrivalMonitor.onForegroundStart()
+        if (::reminderStore.isInitialized) reminderStore.refreshRecurring()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -91,7 +117,6 @@ class MainActivity : LightAwareActivity() {
 
     override fun onStop() {
         if (::locationCapture.isInitialized) locationCapture.cancel()
-        if (::arrivalMonitor.isInitialized) arrivalMonitor.onForegroundStop()
         super.onStop()
     }
     private val details = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
@@ -99,7 +124,6 @@ class MainActivity : LightAwareActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         locationPermissionPurpose = savedInstanceState?.getString("location_permission_purpose")
-        arrivalMonitor = ViewModelProvider(this)[ForegroundArrivalMonitor::class.java]
         reminderStore = ViewModelProvider(this)[ReminderStore::class.java]
         reminderRangeMetres = ReminderRange.normalise(
             getSharedPreferences("reminder_settings", MODE_PRIVATE).getInt("radius_metres", ReminderRange.DEFAULT_METRES)
@@ -130,27 +154,13 @@ class MainActivity : LightAwareActivity() {
                 var title by rememberSaveable { mutableStateOf("") }
                 var note by rememberSaveable { mutableStateOf("") }
                 var place by rememberSaveable { mutableStateOf("") }
+                var placeName by rememberSaveable { mutableStateOf("") }
+                var repeatDays by rememberSaveable { mutableStateOf(0) }
                 var attempted by rememberSaveable { mutableStateOf(false) }
                 var completedOnly by rememberSaveable { mutableStateOf(false) }
                 DisposableEffect(screen) {
                     locationScreenVisible = screen == "location"
                     onDispose { locationScreenVisible = false; locationCapture.cancel() }
-                }
-                LaunchedEffect(reminders, reminderRangeMetres) {
-                    arrivalMonitor.updateTargets(reminders.mapNotNull { ArrivalTarget.fromReminder(it) }, reminderRangeMetres)
-                }
-                val arrival = arrivalMonitor.alerts.firstOrNull()
-                if (arrival != null && arrivalMonitor.enabled && arrivalMonitor.foreground && arrivalMonitor.fix != null) {
-                    LaunchedEffect(arrival.target.key) { arrivalMonitor.markShown(arrival.target.key) }
-                    AlertDialog(
-                        onDismissRequest = arrivalMonitor::dismissFirst,
-                        title = { Text("You're nearby") },
-                        text = { Text("${arrival.target.title}\n\nAbout ${Math.ceil(arrival.distanceMetres).toLong()} metres away, within your $reminderRangeMetres-metre range.") },
-                        confirmButton = { TextButton(enabled = !reminderStore.saving, onClick = {
-                            reminderStore.setCompleted(arrival.target.id, true, arrivalMonitor::dismissFirst)
-                        }) { Text("Mark completed") } },
-                        dismissButton = { TextButton(onClick = arrivalMonitor::dismissFirst) { Text("Later") } }
-                    )
                 }
                 val goBack = {
                     screen = when (screen) {
@@ -162,7 +172,7 @@ class MainActivity : LightAwareActivity() {
                     }
                 }
                 val newReminder = {
-                    title = ""; note = ""; place = ""; attempted = false; screen = "create"
+                    title = ""; note = ""; place = ""; placeName = ""; repeatDays = 0; attempted = false; screen = "create"
                 }
                 val drawer = rememberDrawerState(DrawerValue.Closed)
                 val scope = rememberCoroutineScope()
@@ -194,7 +204,7 @@ class MainActivity : LightAwareActivity() {
                                     completedCount = reminders.count { it.completed },
                                     onViewReminders = { completedOnly = it; screen = "reminders" },
                                     onNewReminder = newReminder,
-                                    onActivity = { suggested -> title = suggested; note = ""; place = ""; attempted = false; screen = "create" }
+                                    onActivity = { suggested -> title = suggested; note = ""; place = ""; placeName = ""; repeatDays = 0; attempted = false; screen = "create" }
                                 )
                             }
                             "reminders" -> {
@@ -215,28 +225,30 @@ class MainActivity : LightAwareActivity() {
                                     }, modifier = Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text(reminder.title, style = MaterialTheme.typography.titleLarge)
-                                            Text(reminder.place)
+                                            Text(reminder.displayPlace)
+                                            if (reminder.repeatDays > 0) Text("Weekly - ${WeeklySchedule.describe(reminder.repeatDays)}", style = MaterialTheme.typography.bodyMedium)
                                             Text(if (reminder.completed) "Completed · View details" else "Active · View details", color = MaterialTheme.colorScheme.primary)
                                         }
                                     }
                                 }
                                 Button(onClick = newReminder, modifier = Modifier.fillMaxWidth()) { Text("+ New reminder") }
                             }
-                            "settings" -> SettingsScreen(lightLevel, hasLightSensor, lightSensorActive, adaptToLight, useDarkTheme, ::setLightAdaptation, reminderRangeMetres, ::setReminderRange)
-                            "nearby" -> NearbyScreen(arrivalMonitor, reminderRangeMetres, ::setArrivalMonitoring, { setArrivalMonitoring(true) }, { screen = "settings" })
+                            "settings" -> SettingsScreen(lightLevel, hasLightSensor, lightSensorActive, adaptToLight, useDarkTheme, ::setLightAdaptation, reminderRangeMetres, ::setReminderRange, ::setReminderNotifications, ::openNotificationSettings)
+                            "nearby" -> NearbyScreen(reminders, reminderRangeMetres, ::setReminderNotifications, ::openNotificationSettings) { screen = "settings" }
                             "profile" -> ProfileForm(name = name, onSave = saveProfile)
                             "about" -> AboutScreen { screen = "intro" }
                             "create" -> {
                                 Text("What would you like to remember?", style = MaterialTheme.typography.titleLarge)
                                 OutlinedTextField(title, { title = it.take(100) }, label = { Text("Title *") }, singleLine = true, isError = attempted && title.isBlank(), modifier = Modifier.fillMaxWidth())
                                 OutlinedTextField(note, { note = it.take(500) }, label = { Text("Notes (optional)") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-                                OutlinedButton(onClick = { screen = "location" }, modifier = Modifier.fillMaxWidth()) { Text(place.ifBlank { "Choose a location *" }) }
+                                RepeatPicker(repeatDays) { repeatDays = it }
+                                OutlinedButton(onClick = { screen = "location" }, modifier = Modifier.fillMaxWidth()) { Text(placeName.ifBlank { if (place.isBlank()) "Choose a location *" else "Saved location" }) }
                                 if (attempted && (title.isBlank() || place.isBlank())) Text("Enter a title and choose a location.", color = MaterialTheme.colorScheme.error)
-                                Text("Reminders are saved on this phone. Nearby checks work while the app is open.", style = MaterialTheme.typography.bodySmall)
+                                Text("Reminders are saved on this phone. Enable reminder notifications in Settings for nearby alerts.", style = MaterialTheme.typography.bodySmall)
                                 Button(enabled = !reminderStore.saving, onClick = {
                                     attempted = true
                                     if (title.isNotBlank() && place.isNotBlank()) {
-                                        reminderStore.add(title, note, place) {
+                                        reminderStore.add(title, note, place, placeName, repeatDays) {
                                             completedOnly = false; screen = "reminders"
                                         }
                                     }
@@ -245,16 +257,17 @@ class MainActivity : LightAwareActivity() {
                             "location" -> {
                                 Text("Pick a place", style = MaterialTheme.typography.headlineMedium)
                                 OutlinedButton(onClick = { screen = "map" }, modifier = Modifier.fillMaxWidth()) { Text("Search places or pin on map") }
-                                Text("Selected location: ${place.ifBlank { "None yet" }}")
+                                Text("Selected location: ${if (place.isBlank()) "None yet" else placeName.ifBlank { "Saved location" }}")
                                 if (place.isNotBlank()) {
                                     Button(onClick = { screen = "create" }, modifier = Modifier.fillMaxWidth()) { Text("Use this location") }
                                     OutlinedButton(onClick = { openMaps(place) }, modifier = Modifier.fillMaxWidth()) { Text("Preview in Maps") }
                                 }
-                                CurrentLocationCard(locationCapture, ::requestCurrentLocation) { place = it }
+                                CurrentLocationCard(locationCapture, ::requestCurrentLocation) { query, name -> place = query; placeName = name; screen = "create" }
                             }
-                            "map" -> MapLocationPicker(LocationFix.fromMapQuery(place) ?: locationCapture.fix) {
-                                place = it
-                                screen = "location"
+                            "map" -> MapLocationPicker(LocationFix.fromMapQuery(place) ?: locationCapture.fix) { query, name ->
+                                place = query
+                                placeName = name
+                                screen = "create"
                             }
                         }
                     }

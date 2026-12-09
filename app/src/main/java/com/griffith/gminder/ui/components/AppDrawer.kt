@@ -33,7 +33,7 @@ fun AppDrawer(name: String, screen: String, onNavigate: (String) -> Unit) {
 fun AboutScreen(onWelcome: () -> Unit) {
     Text("A little reminder, in the right place.", style = MaterialTheme.typography.titleLarge)
     Text("Create tasks, choose places and keep your day organised.")
-    Text("Reminders are saved on this phone. Create map pins and enable Nearby reminders for in-app arrival alerts while G-Minder is open. Background alerts are planned for a later milestone.", style = MaterialTheme.typography.bodySmall)
+    Text("Reminders are saved on this phone. Enable reminder notifications to monitor nearby places while using other apps or with the screen locked. An ongoing notification shows when monitoring is active.", style = MaterialTheme.typography.bodySmall)
     Text("Your profile is local to this phone. Online sign-in is planned for Milestone 3.", style = MaterialTheme.typography.bodySmall)
     OutlinedButton(onClick = onWelcome, modifier = Modifier.fillMaxWidth()) { Text("View introduction") }
 }

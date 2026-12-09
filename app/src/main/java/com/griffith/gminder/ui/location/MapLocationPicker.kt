@@ -55,14 +55,15 @@ internal class MapBridge(private val selectPoint: (Double, Double) -> Unit, priv
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun MapLocationPicker(initialLocation: LocationFix?, onChoose: (String) -> Unit) {
+fun MapLocationPicker(initialLocation: LocationFix?, onChoose: (String, String) -> Unit) {
     val context = LocalContext.current
     var selectedQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var placeName by rememberSaveable { mutableStateOf("") }
     var searchedQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var searchSelection by rememberSaveable { mutableStateOf(0) }
     var pageReady by remember { mutableStateOf(false) }
     var tilesReady by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Loading map… Internet access is needed for map tiles.") }
+    var status by remember { mutableStateOf<String?>("Loading map...") }
     val alive = remember { AtomicBoolean(true) }
     val handler = remember { Handler(Looper.getMainLooper()) }
     DisposableEffect(Unit) { onDispose { alive.set(false) } }
@@ -70,10 +71,9 @@ fun MapLocationPicker(initialLocation: LocationFix?, onChoose: (String) -> Unit)
         searchedQuery = result.point.mapQuery
         searchSelection++
         selectedQuery = result.point.mapQuery
+        placeName = listOf(result.name, result.address).filter(String::isNotBlank).joinToString(", ").take(200)
     }
-    Text("Search above, or pan and zoom, then tap to drop or move a pin.")
-    Text("Online map by OpenStreetMap. Viewed areas are sent to the map provider; no location permission is needed.", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
-    Text(status)
+    status?.let { Text(it, style = androidx.compose.material3.MaterialTheme.typography.bodySmall) }
     AndroidView(
         modifier = Modifier.fillMaxWidth().height(360.dp),
         factory = { context ->
@@ -106,12 +106,15 @@ fun MapLocationPicker(initialLocation: LocationFix?, onChoose: (String) -> Unit)
                 addJavascriptInterface(MapBridge(
                     selectPoint = { latitude, longitude ->
                         val point = LocationFix.from(latitude, longitude, null, 0L)
-                        handler.post { if (alive.get() && point != null) selectedQuery = point.mapQuery }
+                        handler.post { if (alive.get() && point != null) {
+                            if (selectedQuery != point.mapQuery) placeName = ""
+                            selectedQuery = point.mapQuery
+                        } }
                     },
                     tilesChanged = { available -> handler.post {
                         if (alive.get()) {
                             tilesReady = available
-                            status = if (available) "Tap the map to choose your reminder location." else "Some map tiles could not load. Check internet access or go back to use your current location."
+                            status = if (available) null else "Map unavailable. Check your connection or try again."
                         }
                     } }
                 ), "GMinderMap")
@@ -134,11 +137,18 @@ fun MapLocationPicker(initialLocation: LocationFix?, onChoose: (String) -> Unit)
         },
         onRelease = { it.removeJavascriptInterface("GMinderMap"); it.stopLoading(); it.destroy() }
     )
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { showHelp = !showHelp }) { Text(if (showHelp) "Hide map help" else "Map help & privacy") }
+    if (showHelp) Text("Search or tap the map, then name your location. Internet is needed. Search text is sent to Photon or your Android search provider; viewed map areas are sent to OpenStreetMap. No location permission is needed to choose a pin.", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
     TextButton(onClick = {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.openstreetmap.org/copyright"))) }
     }) { Text("© OpenStreetMap contributors") }
-    Text(selectedQuery?.let { "Pinned location: $it" } ?: "No pin selected yet. The initial map centre is only a starting point.")
-    Button(onClick = { selectedQuery?.let(onChoose) }, enabled = tilesReady && selectedQuery != null, modifier = Modifier.fillMaxWidth()) {
-        Text("Use pinned location")
+    if (selectedQuery != null) androidx.compose.material3.OutlinedTextField(
+        value = placeName, onValueChange = { placeName = it.take(200) },
+        label = { Text("Location name") }, placeholder = { Text("For example, Work or Tesco Stillorgan") },
+        singleLine = true, modifier = Modifier.fillMaxWidth()
+    ) else Text("Tap the map or select a search result.")
+    Button(onClick = { selectedQuery?.let { onChoose(it, placeName.trim()) } }, enabled = tilesReady && selectedQuery != null && placeName.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+        Text("Use this location")
     }
 }

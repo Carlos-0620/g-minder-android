@@ -27,7 +27,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
-internal class PlaceLookup {
+internal class PlaceLookup(private val context: android.content.Context) {
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "Place lookup").apply { isDaemon = true } }
     @Volatile private var generation = 0
@@ -35,6 +35,7 @@ internal class PlaceLookup {
     @Volatile private var connection: HttpURLConnection? = null
     private var job: Future<*>? = null
     private var timeout: Runnable? = null
+    private var fallbackStarted = false
     private var lastRequest = -2_000L
     private val cache = linkedMapOf<String, List<PlaceResult>>()
 
@@ -46,6 +47,7 @@ internal class PlaceLookup {
         private set
 
     fun cancel() {
+        fallbackStarted = false
         generation++
         timeout?.let(handler::removeCallbacks)
         timeout = null
@@ -72,8 +74,9 @@ internal class PlaceLookup {
         message = "Searching…"
         timeout = Runnable {
             if (!closed && request == generation) {
-                cancel()
-                message = "Search timed out. Check your connection and try again, or choose a map pin."
+                job?.cancel(true)
+                connection?.disconnect()
+                searchWithDevice(text, request, cacheKey)
             }
         }.also { handler.postDelayed(it, 15_000L) }
         job = worker.submit {
@@ -103,15 +106,75 @@ internal class PlaceLookup {
                     showResultMessage()
                 }
             } catch (error: Exception) {
+                android.util.Log.w("PlaceLookup", "Search failed: ${error.javaClass.simpleName}")
                 handler.post {
                     if (closed || request != generation) return@post
-                    finishRequest()
-                    message = if (error.message == "busy") "Search is busy. Please wait and try again."
-                        else "Search could not connect. Check mobile data or Wi-Fi and try again."
+                    if (error.message == "busy") {
+                        finishRequest()
+                        message = "Search is busy. Please try again shortly."
+                    } else searchWithDevice(text, request, cacheKey)
                 }
             } finally {
                 active?.disconnect()
                 if (connection === active) connection = null
+            }
+        }
+    }
+
+    // Use Android's geocoder if the public Photon service is unavailable.
+    private fun searchWithDevice(text: String, request: Int, cacheKey: String) {
+        if (closed || request != generation || fallbackStarted) return
+        fallbackStarted = true
+        if (!android.location.Geocoder.isPresent()) {
+            finishRequest()
+            message = "Place search is unavailable. Try again shortly, or tap the map."
+            return
+        }
+        message = "Trying alternative search..."
+        timeout?.let(handler::removeCallbacks)
+        timeout = Runnable {
+            if (!closed && request == generation) {
+                cancel()
+                message = "Place search is unavailable. Try again shortly, or tap the map."
+            }
+        }.also { handler.postDelayed(it, 10_000L) }
+        fun deliver(addresses: List<android.location.Address>) {
+            val matches = addresses.mapNotNull { address ->
+                if (!address.hasLatitude() || !address.hasLongitude()) return@mapNotNull null
+                val point = com.griffith.gminder.location.LocationFix.from(address.latitude, address.longitude, null, 0L) ?: return@mapNotNull null
+                val label = address.featureName?.takeIf { it.isNotBlank() }
+                    ?: address.thoroughfare ?: address.locality ?: text
+                PlaceResult(label, address.getAddressLine(0).orEmpty(), point)
+            }.distinctBy { it.point.mapQuery }.take(5)
+            handler.post {
+                if (closed || request != generation) return@post
+                finishRequest()
+                cache[cacheKey] = matches
+                if (cache.size > 20) cache.remove(cache.keys.first())
+                results = matches
+                showResultMessage()
+            }
+        }
+        fun failed() { handler.post {
+            if (closed || request != generation) return@post
+            finishRequest()
+            message = "Place search is unavailable. Try again shortly, or tap the map."
+        } }
+        val geocoder = android.location.Geocoder(context, Locale.getDefault())
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                geocoder.getFromLocationName(text, 5, object : android.location.Geocoder.GeocodeListener {
+                    override fun onGeocode(addresses: MutableList<android.location.Address>) = deliver(addresses)
+                    override fun onError(errorMessage: String?) = failed()
+                })
+            } catch (_: Exception) { failed() }
+        } else {
+            job = worker.submit {
+                try {
+                    @Suppress("DEPRECATION")
+                    val addresses = geocoder.getFromLocationName(text, 5).orEmpty()
+                    deliver(addresses)
+                } catch (_: Exception) { failed() }
             }
         }
     }
@@ -126,8 +189,8 @@ internal class PlaceLookup {
     private fun showResultMessage() {
         message = when (results.size) {
             0 -> "No places found. Try adding a town or street, or choose a map pin."
-            1 -> "1 matching place. Check the address before choosing it, or refine your search."
-            else -> "${results.size} matching places. Choose the branch or address you want."
+            1 -> "1 place found"
+            else -> "${results.size} places found"
         }
     }
 
@@ -148,7 +211,8 @@ private fun java.io.InputStream.readBytesLimited(limit: Int): ByteArray {
 
 @Composable
 fun PlaceSearch(onSelect: (PlaceResult) -> Unit) {
-    val lookup = remember { PlaceLookup() }
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val lookup = remember(context) { PlaceLookup(context) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val focus = LocalFocusManager.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -162,7 +226,6 @@ fun PlaceSearch(onSelect: (PlaceResult) -> Unit) {
         placeholder = { Text("Tesco Dublin") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     Button(onClick = { focus.clearFocus(); selectedKey = null; lookup.search(query) }, enabled = query.trim().length >= 3 && !lookup.loading,
         modifier = Modifier.fillMaxWidth()) { Text(if (lookup.loading) "Searching…" else "Search places") }
-    Text("Search by Photon · © OpenStreetMap contributors. Search text is shared with this service; internet is needed.", style = MaterialTheme.typography.bodySmall)
     lookup.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (lookup.results.isNotEmpty()) {
         Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -178,6 +241,5 @@ fun PlaceSearch(onSelect: (PlaceResult) -> Unit) {
                 }
             }
         }
-        Text("Selecting a result previews its pin. Confirm the location below the map.", style = MaterialTheme.typography.bodySmall)
     }
 }

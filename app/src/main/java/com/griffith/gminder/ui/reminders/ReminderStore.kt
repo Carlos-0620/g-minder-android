@@ -13,10 +13,13 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import com.griffith.gminder.reminders.WeeklySchedule
 
 class ReminderStore(application: Application) : AndroidViewModel(application) {
     private val dao = ReminderDatabase.get(application).reminders()
     private var observation: Job? = null
+    private var recurrence: Job? = null
 
     var reminders by mutableStateOf<List<Reminder>?>(null)
         private set
@@ -33,20 +36,28 @@ class ReminderStore(application: Application) : AndroidViewModel(application) {
         observation?.cancel()
         loadError = null
         observation = viewModelScope.launch {
-            try { dao.observeAll().collect { reminders = it } }
+            try { dao.observeAll().collect { saved ->
+                reminders = saved
+                recurrence?.cancel()
+                val next = saved.filter { it.completed && it.repeatDays > 0 }.mapNotNull { it.nextActivationAt }.minOrNull()
+                if (next != null) recurrence = viewModelScope.launch {
+                    delay((next - System.currentTimeMillis()).coerceAtLeast(1_000L))
+                    refreshRecurring()
+                }
+            } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { loadError = "Saved reminders could not be loaded. Please try again." }
         }
     }
 
-    fun add(title: String, note: String, place: String, onSaved: () -> Unit) {
+    fun add(title: String, note: String, place: String, placeName: String, repeatDays: Int, onSaved: () -> Unit) {
         if (saving) return
-        if (title.isBlank() || LocationFix.fromMapQuery(place) == null) {
+        if ((repeatDays !in 0..127) || title.isBlank() || LocationFix.fromMapQuery(place) == null) {
             writeError = "Enter a title and confirm a location before saving."
             return
         }
         write {
-            dao.insert(Reminder(java.util.UUID.randomUUID().toString(), title.trim(), note.trim(), place))
+            dao.insert(Reminder(java.util.UUID.randomUUID().toString(), title.trim(), note.trim(), place, placeName = placeName.trim().take(200), repeatDays = repeatDays))
             onSaved()
         }
     }
@@ -54,8 +65,28 @@ class ReminderStore(application: Application) : AndroidViewModel(application) {
     fun setCompleted(id: String, completed: Boolean, onSaved: () -> Unit = {}) {
         if (saving) return
         write {
-            check(dao.setCompleted(id, completed) == 1)
+            val reminder = checkNotNull(dao.find(id))
+            val next = if (completed && reminder.repeatDays > 0) WeeklySchedule.nextActivation(reminder.repeatDays, System.currentTimeMillis()) else null
+            check(dao.setCompleted(id, completed, next) == 1)
+            if (completed) com.griffith.gminder.notifications.ReminderNotifications.cancel(getApplication(), id)
             onSaved()
+        }
+    }
+
+    fun refreshRecurring() {
+        viewModelScope.launch {
+            try { dao.reactivateDue(System.currentTimeMillis()) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { loadError = "Repeating reminders could not be updated. Please try again." }
+        }
+    }
+
+    fun deleteCompleted(id: String, onDeleted: () -> Unit) {
+        if (saving) return
+        write {
+            check(dao.deleteCompleted(id) == 1)
+            com.griffith.gminder.notifications.ReminderNotifications.cancel(getApplication(), id)
+            onDeleted()
         }
     }
 
