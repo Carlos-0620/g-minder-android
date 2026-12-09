@@ -1,25 +1,38 @@
 package com.griffith.gminder
 
-import android.app.Activity
+import com.griffith.gminder.location.ArrivalTarget
+import com.griffith.gminder.location.CurrentLocationCapture
+import com.griffith.gminder.location.ForegroundArrivalMonitor
+import com.griffith.gminder.location.LocationFix
+import com.griffith.gminder.location.ReminderRange
+import com.griffith.gminder.navigation.openMaps
+import com.griffith.gminder.profile.ProfileName
+import com.griffith.gminder.sensors.LightAwareActivity
+import com.griffith.gminder.ui.components.AboutScreen
+import com.griffith.gminder.ui.components.AppDrawer
+import com.griffith.gminder.ui.components.CurrentLocationCard
+import com.griffith.gminder.ui.components.Page
+import com.griffith.gminder.ui.home.HomeScreen
+import com.griffith.gminder.ui.location.MapLocationPicker
+import com.griffith.gminder.ui.location.NearbyScreen
+import com.griffith.gminder.ui.profile.ProfileForm
+import com.griffith.gminder.ui.profile.WelcomeFlow
+import com.griffith.gminder.ui.reminders.ReminderDetailsActivity
+import com.griffith.gminder.ui.reminders.ReminderStore
+import com.griffith.gminder.ui.settings.SettingsScreen
+import com.griffith.gminder.ui.theme.GMinderTheme
+
 import android.Manifest
-import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import androidx.lifecycle.ViewModelProvider
@@ -249,65 +262,4 @@ class MainActivity : LightAwareActivity() {
             }
         }
     }
-}
-
-@Composable
-fun Page(title: String, back: (() -> Unit)? = null, onMenu: (() -> Unit)? = null, showTitle: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
-    val scrollState = key(title) { rememberScrollState() }
-    Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.safeDrawingPadding().imePadding().verticalScroll(scrollState).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (onMenu != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onMenu, modifier = Modifier.semantics { contentDescription = "Open menu" }) { ActivityGlyph(ActivityIcon.Menu) }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text("G-MINDER", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) }
-                    Spacer(Modifier.width(48.dp))
-                }
-            } else Text("G-MINDER", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-            if (back != null) TextButton(onClick = back) { Text("‹ Back") }
-            if (showTitle) Text(title, style = MaterialTheme.typography.headlineLarge)
-            content()
-        }
-    }
-}
-
-class ReminderDetailsActivity : LightAwareActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val store = ViewModelProvider(this)[ReminderStore::class.java]
-        val reminderId = intent.getStringExtra("id").orEmpty()
-        setContent {
-            GMinderTheme(darkTheme = useDarkTheme) {
-                Page("Reminder Details", back = { finish() }) {
-                    store.loadError?.let { message ->
-                        Text(message, color = MaterialTheme.colorScheme.error)
-                        Button(onClick = store::load) { Text("Try again") }
-                    }
-                    val reminders = store.reminders
-                    if (reminders == null) {
-                        if (store.loadError == null) Text("Loading saved reminder…")
-                        return@Page
-                    }
-                    val reminder = reminders.firstOrNull { it.id == reminderId }
-                    if (reminder == null) { Text("This reminder is no longer available."); return@Page }
-                    store.writeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    Text(reminder.title, style = MaterialTheme.typography.headlineMedium)
-                    SuggestionChip(onClick = {}, label = { Text(if (reminder.completed) "Completed" else "Active") })
-                    Text("LOCATION", style = MaterialTheme.typography.labelLarge)
-                    Text(reminder.place, style = MaterialTheme.typography.titleLarge)
-                    Text("NOTES", style = MaterialTheme.typography.labelLarge)
-                    Text(reminder.note.ifBlank { "No notes added." })
-                    OutlinedButton(onClick = { openMaps(reminder.place) }, modifier = Modifier.fillMaxWidth()) { Text("Open in Maps") }
-                    Button(enabled = !store.saving, onClick = {
-                        store.setCompleted(reminder.id, !reminder.completed) { finish() }
-                    }, modifier = Modifier.fillMaxWidth()) { Text(if (store.saving) "Saving…" else if (reminder.completed) "Mark active" else "Mark completed") }
-                }
-            }
-        }
-    }
-}
-
-private fun Activity.openMaps(place: String) {
-    // Implicit Android intent: Android chooses an installed map application.
-    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(place)}"))) }
-    catch (_: ActivityNotFoundException) { Toast.makeText(this, "No maps app installed. Install a maps app to preview this location.", Toast.LENGTH_LONG).show() }
 }

@@ -20,7 +20,7 @@ The adaptation control uses a full-width, labelled switch row with a minimum 48 
 - First launch shows a welcome screen and local profile setup. A saved profile opens Home on subsequent launches; its name can be edited through My profile.
 - Home uses a centred greeting, six minimalist outline activity shortcuts without visible labels, active/completed count cards and one main New reminder button. Icon shortcuts fill the task title; all have accessibility descriptions.
 - Reminder entry with required-field validation and optional notes.
-- Active and Completed filters, with completion updates returned from the details activity.
+- Active and Completed filters, with completion updates saved through Room.
 - An explicit Android intent that opens reminder details and passes task information.
 - An implicit Maps intent that displays a selected place in a compatible installed app.
 - A live ambient-light reading and optional automatic light/dark theme.
@@ -125,28 +125,23 @@ The [Milestone 1 design document](docs/g-minder%20Milestone%201.pdf) explains th
 app/src/main/
   AndroidManifest.xml
   java/com/griffith/gminder/
-    MainActivity.kt          Reminder model, navigation and Maps helper
-    Color.kt                 Light and dark colour schemes
-    Theme.kt                 Shared theme and readable typography
-    ReminderRange.kt         Radius defaults, limits and step validation
-    ArrivalSession.kt        Distance, accuracy and once-per-session rules
-    ForegroundArrivalMonitor.kt  Lifecycle-controlled Android location updates
-    NearbyScreen.kt          Monitoring controls and live distances
-    LightAwareActivity.kt    Shared sensor and adaptive-theme behaviour
-    AmbientLightTheme.kt     Testable light-to-theme thresholds
-    SettingsScreen.kt        Appearance controls and preview information
-    HomeScreen.kt            Reminder overview and navigation shortcuts
-    WelcomeScreen.kt         First-use introduction and local profile form
-    LocalProfile.kt          Display-name validation
-    AppDrawer.kt             Navigation menu and About screen
-    ActivityIcons.kt         Native outline icons and activity shortcuts
-    AmbientLightCard.kt      Reading display and adaptation switch
-    CurrentLocationCapture.kt  Permission checks, fresh location requests and cleanup
-    CurrentLocationCard.kt     Location capture and selection controls
-    LocationFix.kt             Coordinate validation and Maps formatting
-    MapLocationPicker.kt       Embedded map, pin selection and WebView lifecycle
+    MainActivity.kt          Launcher and screen navigation
+    data/local/              Room entity, DAO and database
+    location/                GPS capture, arrival rules, range and search results
+    navigation/              External Maps intent helper
+    profile/                 Local display-name validation
+    sensors/                 Light readings, lifecycle and theme decisions
+    ui/
+      components/            Shared Page, icons, cards and navigation drawer
+      home/                  Home screen and activity shortcuts
+      location/              Map picker, place search and Nearby screen
+      profile/               Welcome and profile forms
+      reminders/             Details activity and reminder state
+      settings/              Theme and reminder-range controls
+      theme/                 Colour schemes and typography
   assets/map/                 Bundled Leaflet, picker page and third-party licence
 ```
+
 
 Home, My Reminders, creation, location and settings use state-based navigation within MainActivity. Both the on-screen Back button and Android Back return from location selection to the form, from the form to the reminders list, and from the reminders list to Home. ReminderDetailsActivity is a separate Android activity. Both activities inherit the shared light-sensor behaviour.
 
